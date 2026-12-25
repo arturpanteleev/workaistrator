@@ -22,26 +22,77 @@ import (
 	"github.com/arturpanteleev/workaistrator/pkg/preflight"
 )
 
+const cliChildMarker = "workaistrator-cli-reexec"
+
 // TestAI_TeamCLIReexec — точка повторного входа для subprocess-тестов
-// machine-output (AUD-19): в дочернем процессе (AI_TEAM_CLI_CHILD=1)
-// пересобирает os.Args из AI_TEAM_CLI_ARGS и исполняет настоящий main(),
-// чтобы захватить реальный exit code и stdout (JSONL) CLI-команды.
+// machine-output (AUD-19): в дочернем процессе пересобирает os.Args из
+// аргументов после "--" и исполняет настоящий main(), чтобы захватить реальный
+// exit code и stdout (JSONL) CLI-команды.
+//
+// Признак дочернего запуска — явный аргумент командной строки, а не
+// унаследованная переменная окружения: AI_TEAM_CLI_CHILD=1 в окружении
+// разработчика не должен превращать обычный `go test` в запуск CLI (QS-17).
 func TestAI_TeamCLIReexec(t *testing.T) {
-	if os.Getenv("AI_TEAM_CLI_CHILD") != "1" {
+	args, ok := cliReexecArgs(os.Args)
+	if !ok {
 		return
 	}
-	os.Args = append([]string{"WorkAiStrator"}, strings.Fields(os.Getenv("AI_TEAM_CLI_ARGS"))...)
+	os.Args = append([]string{"WorkAiStrator"}, args...)
 	main()
 	os.Exit(0)
+}
+
+func cliReexecArgs(argv []string) ([]string, bool) {
+	for index := 0; index+1 < len(argv); index++ {
+		if argv[index] == "--" && argv[index+1] == cliChildMarker {
+			return argv[index+2:], true
+		}
+	}
+	return nil, false
+}
+
+func newCLIChildCommand(t *testing.T, args ...string) *exec.Cmd {
+	t.Helper()
+	argv := append([]string{"-test.run=^TestAI_TeamCLIReexec$", "--", cliChildMarker}, args...)
+	return exec.Command(os.Args[0], argv...)
+}
+
+// TestAI_TeamCLIReexecIgnoresAmbientChildEnv — QS-17: обычный тестовый процесс
+// не должен исполнять main() только потому, что в унаследованном окружении
+// оказались AI_TEAM_CLI_CHILD/AI_TEAM_CLI_ARGS. Раньше `AI_TEAM_CLI_CHILD=1 go
+// test ./cmd/workaistrator` падал до запуска остальных тестов.
+func TestAI_TeamCLIReexecIgnoresAmbientChildEnv(t *testing.T) {
+	cases := []struct {
+		name string
+		env  []string
+	}{
+		{"только AI_TEAM_CLI_CHILD=1", []string{"AI_TEAM_CLI_CHILD=1"}},
+		{"AI_TEAM_CLI_CHILD=1 и AI_TEAM_CLI_ARGS", []string{"AI_TEAM_CLI_CHILD=1", "AI_TEAM_CLI_ARGS=definitely-not-a-command"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			command := exec.Command(os.Args[0], "-test.run=^TestAI_TeamCLIReexec$")
+			env := make([]string, 0, len(tc.env))
+			for _, entry := range os.Environ() {
+				if strings.HasPrefix(entry, "AI_TEAM_CLI_CHILD=") || strings.HasPrefix(entry, "AI_TEAM_CLI_ARGS=") {
+					continue
+				}
+				env = append(env, entry)
+			}
+			command.Env = append(env, tc.env...)
+			output, err := command.CombinedOutput()
+			if err != nil {
+				t.Fatalf("унаследованное окружение не должно запускать CLI-переисполнение: %v\n%s", err, output)
+			}
+		})
+	}
 }
 
 // runCLI запускает настоящий CLI в дочернем процессе через re-exec и
 // возвращает stdout, exit code и stderr.
 func runCLI(t *testing.T, args ...string) (string, int, string) {
 	t.Helper()
-	command := exec.Command(os.Args[0], "-test.run=^TestAI_TeamCLIReexec$")
-	command.Env = append(os.Environ(),
-		"AI_TEAM_CLI_CHILD=1", "AI_TEAM_CLI_ARGS="+strings.Join(args, " "))
+	command := newCLIChildCommand(t, args...)
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout
 	command.Stderr = &stderr

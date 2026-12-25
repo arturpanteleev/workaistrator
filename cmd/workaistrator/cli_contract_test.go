@@ -55,9 +55,7 @@ func newControlRoot(t *testing.T) string {
 // который читает job из stdin).
 func runCLIStdin(t *testing.T, stdin string, args ...string) (string, int, string) {
 	t.Helper()
-	command := exec.Command(os.Args[0], "-test.run=^TestAI_TeamCLIReexec$")
-	command.Env = append(os.Environ(),
-		"AI_TEAM_CLI_CHILD=1", "AI_TEAM_CLI_ARGS="+strings.Join(args, " "))
+	command := newCLIChildCommand(t, args...)
 	command.Stdin = strings.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout
